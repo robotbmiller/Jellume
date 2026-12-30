@@ -13,16 +13,25 @@ import { PalettePanel } from './components/PalettePanel';
 import { PRESET_PALETTES } from './core/presets';
 import {
   extractPaletteFromImage,
+  findMaxChroma,
   formatOklch,
   generatePalette,
   generateTonalRamp,
   getBestTextColor,
   getContrast,
+  getGamutStatus,
   hexToOklch,
   oklchToHex,
+  swatchToCss,
 } from './core/engine';
 import { exportPalette } from './core/export';
-import type { ExportFormat, GradientStyle, HarmonyMode, Swatch } from './core/types';
+import type {
+  ExportFormat,
+  GradientStyle,
+  HarmonyMode,
+  Swatch,
+  TargetGamut,
+} from './core/types';
 
 const HARMONIES: Array<{ id: HarmonyMode; label: string }> = [
   { id: 'biolum', label: 'Biolume' },
@@ -49,23 +58,23 @@ const GRADIENT_STYLES: Array<{ id: GradientStyle; label: string }> = [
 ];
 
 function buildGradientCss(swatches: Swatch[], style: GradientStyle): string {
-  const hexes = swatches.map((s) => s.hex);
-  if (hexes.length === 0) return '#070B18';
+  const colors = swatches.map((s) => swatchToCss(s));
+  if (colors.length === 0) return '#070B18';
   if (style === 'linear') {
-    return `linear-gradient(125deg, ${hexes.join(', ')})`;
+    return `linear-gradient(125deg in oklch, ${colors.join(', ')})`;
   }
   if (style === 'radial') {
-    return `radial-gradient(circle at 35% 35%, ${hexes.slice().reverse().join(', ')})`;
+    return `radial-gradient(circle at 35% 35% in oklch, ${colors.slice().reverse().join(', ')})`;
   }
   if (style === 'conic') {
-    return `conic-gradient(from 180deg at 50% 50%, ${hexes.join(', ')}, ${hexes[0]})`;
+    return `conic-gradient(from 180deg at 50% 50% in oklch, ${colors.join(', ')}, ${colors[0]})`;
   }
-  // Mesh glow layering
-  const base = hexes[0];
-  const orbs = hexes.slice(1).map((c, idx) => {
+  // Mesh glow layering in OKLCH
+  const base = colors[0];
+  const orbs = colors.slice(1).map((c, idx) => {
     const positions = ['18% 24%', '82% 22%', '52% 82%', '24% 78%', '76% 74%'];
     const pos = positions[idx % positions.length];
-    return `radial-gradient(58% 68% at ${pos}, ${c}cc 0%, transparent 72%)`;
+    return `radial-gradient(58% 68% at ${pos}, color-mix(in oklch, ${c} 82%, transparent) 0%, transparent 72%)`;
   });
   return `${orbs.join(', ')}, ${base}`;
 }
@@ -77,6 +86,7 @@ export default function App() {
   const [selectedId, setSelectedId] = useState<string>(PRESET_PALETTES[0].swatches[3].id);
 
   const [harmony, setHarmony] = useState<HarmonyMode>('biolum');
+  const [targetGamut, setTargetGamut] = useState<TargetGamut>('p3');
   const [baseHue, setBaseHue] = useState(188);
   const [glowBoost, setGlowBoost] = useState(1.1);
   const [gradientStyle, setGradientStyle] = useState<GradientStyle>('mesh');
@@ -97,8 +107,18 @@ export default function App() {
   );
 
   const tonalRamp = useMemo(
-    () => (selectedSwatch ? generateTonalRamp(selectedSwatch.hex, 9) : []),
+    () => (selectedSwatch ? generateTonalRamp(selectedSwatch.oklch, 9, targetGamut) : []),
+    [selectedSwatch, targetGamut]
+  );
+
+  const selectedGamut = useMemo(
+    () => (selectedSwatch ? getGamutStatus(selectedSwatch.oklch) : 'srgb'),
     [selectedSwatch]
+  );
+
+  const p3Count = useMemo(
+    () => swatches.filter((s) => getGamutStatus(s.oklch) !== 'srgb').length,
+    [swatches]
   );
 
   const exportOutput = useMemo(
@@ -135,8 +155,20 @@ export default function App() {
     setSelectedId(preset.swatches[Math.min(3, preset.swatches.length - 1)].id);
   }
 
-  function handleGenerate(nextHue = baseHue, nextHarmony = harmony, nextGlow = glowBoost) {
-    const generated = generatePalette(swatches.length, nextHarmony, nextHue, nextGlow, swatches);
+  function handleGenerate(
+    nextHue = baseHue,
+    nextHarmony = harmony,
+    nextGlow = glowBoost,
+    nextGamut = targetGamut
+  ) {
+    const generated = generatePalette(
+      swatches.length,
+      nextHarmony,
+      nextHue,
+      nextGlow,
+      swatches,
+      nextGamut
+    );
     setActivePresetId(null);
     setPaletteName(`Jellume ${nextHarmony[0].toUpperCase()}${nextHarmony.slice(1)}`);
     setSwatches(generated);
@@ -148,7 +180,7 @@ export default function App() {
   function handleRandomize() {
     const randHue = Math.floor(Math.random() * 360);
     setBaseHue(randHue);
-    handleGenerate(randHue, harmony, glowBoost);
+    handleGenerate(randHue, harmony, glowBoost, targetGamut);
   }
 
   function handleToggleLock(id: string) {
@@ -172,7 +204,9 @@ export default function App() {
       return;
     }
     const h = (baseHue + swatches.length * 42) % 360;
-    const oklch = { l: 0.68, c: 0.18, h };
+    const l = 0.68;
+    const maxC = findMaxChroma(l, h, targetGamut);
+    const oklch = { l, c: Math.min(maxC * 0.9, 0.34), h };
     const next: Swatch = {
       id: `sw-${Date.now()}`,
       name: `Glow ${swatches.length + 1}`,
@@ -312,7 +346,10 @@ export default function App() {
         <div className="stage" style={{ background: gradientCss }}>
           <div className="stage-badge">
             <strong>{paletteName}</strong>
-            <code>{swatches.length} luminous stops • OKLCH space</code>
+            <code>
+              {swatches.length} stops • OKLCH •{' '}
+              {p3Count > 0 ? `${p3Count} Display P3` : 'sRGB safe'}
+            </code>
           </div>
         </div>
 
@@ -357,9 +394,26 @@ export default function App() {
           <div className="panel-header">
             <h2 className="panel-title">OKLCH Inspector</h2>
             {selectedSwatch && (
-              <code style={{ fontFamily: 'var(--mono)', fontSize: '0.76rem', color: '#9deff2' }}>
-                {formatOklch(selectedSwatch.oklch)}
-              </code>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                <span
+                  className={`gamut-tag ${
+                    selectedGamut === 'srgb'
+                      ? 'gamut-srgb'
+                      : selectedGamut === 'p3'
+                        ? 'gamut-p3'
+                        : 'gamut-out'
+                  }`}
+                >
+                  {selectedGamut === 'srgb'
+                    ? 'sRGB'
+                    : selectedGamut === 'p3'
+                      ? 'Display P3'
+                      : 'Out of P3'}
+                </span>
+                <code style={{ fontFamily: 'var(--mono)', fontSize: '0.76rem', color: '#9deff2' }}>
+                  {formatOklch(selectedSwatch.oklch)}
+                </code>
+              </div>
             )}
           </div>
 
@@ -448,13 +502,20 @@ export default function App() {
                     className="ramp-step"
                     style={{
                       background: r.hex,
+                      backgroundColor: formatOklch(r.oklch),
                       color: getBestTextColor(r.hex),
                       border: 'none',
+                      flexDirection: 'column',
+                      justifyContent: 'space-between',
+                      paddingTop: 4,
                     }}
-                    title={`${r.step}: ${r.hex}`}
+                    title={`${r.step}: ${r.hex} (${r.gamut.toUpperCase()})`}
                     onClick={() => void copyText(r.hex, `${r.step} (${r.hex})`)}
                   >
-                    {r.step}
+                    <span style={{ fontSize: '0.52rem', opacity: 0.85 }}>
+                      {r.gamut === 'p3' ? 'P3' : r.gamut === 'out' ? 'P3+' : ''}
+                    </span>
+                    <span>{r.step}</span>
                   </button>
                 ))}
               </div>
@@ -466,14 +527,38 @@ export default function App() {
         <section className="panel">
           <div className="panel-header">
             <h2 className="panel-title">Harmony & Lume Generator</h2>
-            <button
-              type="button"
-              className="btn btn-sm btn-primary"
-              onClick={() => handleGenerate()}
-            >
-              <Wand2 size={13} />
-              Apply
-            </button>
+            <div className="toolbar">
+              <button
+                type="button"
+                className={`btn btn-sm${targetGamut === 'p3' ? ' btn-active' : ''}`}
+                onClick={() => {
+                  setTargetGamut('p3');
+                  handleGenerate(baseHue, harmony, glowBoost, 'p3');
+                }}
+                title="Target Display P3 wide-gamut boundary"
+              >
+                P3
+              </button>
+              <button
+                type="button"
+                className={`btn btn-sm${targetGamut === 'srgb' ? ' btn-active' : ''}`}
+                onClick={() => {
+                  setTargetGamut('srgb');
+                  handleGenerate(baseHue, harmony, glowBoost, 'srgb');
+                }}
+                title="Constrain generated chroma strictly to sRGB"
+              >
+                sRGB
+              </button>
+              <button
+                type="button"
+                className="btn btn-sm btn-primary"
+                onClick={() => handleGenerate()}
+              >
+                <Wand2 size={13} />
+                Apply
+              </button>
+            </div>
           </div>
 
           <div className="harmony-pills">

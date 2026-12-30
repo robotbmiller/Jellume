@@ -1,6 +1,6 @@
 import { Lock, Unlock, Copy, Trash2 } from 'lucide-react';
 import type { Swatch } from '../core/types';
-import { getBestTextColor } from '../core/engine';
+import { getBestTextColor, getGamutStatus, swatchToCss } from '../core/engine';
 
 export interface PalettePanelProps {
   swatches: Swatch[];
@@ -37,6 +37,9 @@ export function PalettePanel({
       {swatches.map((swatch) => {
         const isSelected = swatch.id === selectedId;
         const ink = getBestTextColor(swatch.hex);
+        const gamut = getGamutStatus(swatch.oklch);
+        const cssBg = swatchToCss(swatch);
+
         return (
           <div
             key={swatch.id}
@@ -55,6 +58,7 @@ export function PalettePanel({
               className="swatch-color"
               style={{
                 background: swatch.hex,
+                backgroundColor: cssBg,
                 color: ink,
                 height: compact ? 62 : 88,
                 boxShadow: `inset 0 -18px 28px rgba(0,0,0,0.14)`,
@@ -103,7 +107,21 @@ export function PalettePanel({
               </div>
             </div>
             <div className="swatch-meta">
-              <div className="swatch-name">{swatch.name}</div>
+              <div className="swatch-meta-row">
+                <div className="swatch-name">{swatch.name}</div>
+                {gamut !== 'srgb' && (
+                  <span
+                    className={`gamut-tag ${gamut === 'p3' ? 'gamut-p3' : 'gamut-out'}`}
+                    title={
+                      gamut === 'p3'
+                        ? 'Exceeds sRGB — Display P3 wide gamut'
+                        : 'Exceeds Display P3 gamut'
+                    }
+                  >
+                    {gamut === 'p3' ? 'P3' : 'P3+'}
+                  </span>
+                )}
+              </div>
               <div className="swatch-hex">{swatch.hex}</div>
             </div>
           </div>

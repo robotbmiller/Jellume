@@ -1,5 +1,5 @@
 import type { ExportFormat, Swatch } from './types';
-import { formatOklch } from './engine';
+import { formatOklch, getGamutStatus } from './engine';
 
 function slug(name: string): string {
   return name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'color';
@@ -9,15 +9,17 @@ export function exportPalette(name: string, swatches: Swatch[], format: ExportFo
   const paletteSlug = slug(name);
 
   if (format === 'css') {
-    const lines = swatches.map(
-      (s, i) => `  --${paletteSlug}-${slug(s.name || `${i + 1}`)}: ${formatOklch(s.oklch)}; /* ${s.hex} */`
-    );
+    const lines = swatches.map((s, i) => {
+      const gamut = getGamutStatus(s.oklch);
+      const tag = gamut === 'srgb' ? '' : ` [${gamut.toUpperCase()}]`;
+      return `  --${paletteSlug}-${slug(s.name || `${i + 1}`)}: ${formatOklch(s.oklch)}; /* ${s.hex}${tag} */`;
+    });
     return `:root {\n${lines.join('\n')}\n}`;
   }
 
   if (format === 'tailwind') {
     const lines = swatches.map(
-      (s, i) => `  --color-${paletteSlug}-${slug(s.name || `${i + 1}`)}: ${s.hex};`
+      (s, i) => `  --color-${paletteSlug}-${slug(s.name || `${i + 1}`)}: ${formatOklch(s.oklch)};`
     );
     return `@theme {\n${lines.join('\n')}\n}`;
   }
@@ -30,6 +32,7 @@ export function exportPalette(name: string, swatches: Swatch[], format: ExportFo
           name: s.name,
           hex: s.hex,
           oklch: formatOklch(s.oklch),
+          gamut: getGamutStatus(s.oklch),
         })),
       },
       null,

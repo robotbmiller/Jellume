@@ -4,6 +4,10 @@ export interface OklchColor {
   h: number; // 0..360
 }
 
+export type GamutSpace = 'srgb' | 'p3' | 'out';
+
+export type TargetGamut = 'srgb' | 'p3';
+
 export interface Swatch {
   id: string;
   name: string;
